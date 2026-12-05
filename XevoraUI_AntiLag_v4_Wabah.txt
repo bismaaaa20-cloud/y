@@ -4,9 +4,7 @@
 -- Safety: local visual changes only. Does not destroy NPCs, parts, or game objects.
 -- Note: This script depends on the XevoraUI v3.9.0 API and an environment that permits loadstring/HttpGet.
 
-local Library = loadstring(game:HttpGet(
-    "https://raw.githubusercontent.com/bismaaaa20-cloud/GUI/ui-restyle-redz/Main%20UI"
-))()
+local Library = loadstring(game:HttpGet('https://raw.githubusercontent.com/bismaaaa20-cloud/GUI/ui-restyle-redz/Main%20UI'))()
 
 local Players = game:GetService("Players")
 local Lighting = game:GetService("Lighting")
