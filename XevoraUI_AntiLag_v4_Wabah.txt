@@ -1,0 +1,452 @@
+-- XevoraUI Anti-Lag v4.0 - Wabah Edition
+-- Target: Roblox experience "[🧟] Wabah" by so realistic
+-- Format: TXT source. Rename to .lua only if your executor requires it.
+-- Safety: local visual changes only. Does not destroy NPCs, parts, or game objects.
+-- Note: This script depends on the XevoraUI v3.9.0 API and an environment that permits loadstring/HttpGet.
+
+local Library = loadstring(game:HttpGet(
+    "https://raw.githubusercontent.com/bismaaaa20-cloud/GUI/ui-restyle-redz/Main%20UI"
+))()
+
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
+
+local LocalPlayer = Players.LocalPlayer
+local Terrain = Workspace:FindFirstChildOfClass("Terrain")
+
+local State = {
+    Fullbright = false,
+    NoFog = false,
+    NoShadows = false,
+    PotatoMode = false,
+    NoParticles = false,
+    HideDeadNPCs = false,
+    MuteWorldSounds = false,
+    TargetFPS = 60,
+    Connections = {},
+    Destroyed = false
+}
+
+-- Original property cache. Every changed property can be restored.
+local Original = setmetatable({}, { __mode = "k" })
+
+local function remember(instance, property)
+    if not instance or not instance.Parent then return end
+    local values = Original[instance]
+    if not values then
+        values = {}
+        Original[instance] = values
+    end
+    if values[property] == nil then
+        local ok, value = pcall(function()
+            return instance[property]
+        end)
+        if ok then values[property] = value end
+    end
+end
+
+local function setRemembered(instance, property, value)
+    if not instance or not instance.Parent then return end
+    remember(instance, property)
+    pcall(function()
+        instance[property] = value
+    end)
+end
+
+local function restoreProperty(instance, property)
+    local values = Original[instance]
+    if not values or values[property] == nil then return end
+    local old = values[property]
+    pcall(function()
+        if instance and instance.Parent then
+            instance[property] = old
+        end
+    end)
+    values[property] = nil
+end
+
+local function restoreAll()
+    for instance, values in pairs(Original) do
+        if instance and instance.Parent then
+            for property, value in pairs(values) do
+                pcall(function() instance[property] = value end)
+            end
+        end
+        Original[instance] = nil
+    end
+end
+
+local function isPlayerCharacter(model)
+    if not model then return false end
+    if LocalPlayer.Character and model == LocalPlayer.Character then return true end
+    return Players:GetPlayerFromCharacter(model) ~= nil
+end
+
+local function applyLighting()
+    if State.Fullbright then
+        setRemembered(Lighting, "Brightness", 2.5)
+        setRemembered(Lighting, "ClockTime", 14)
+        setRemembered(Lighting, "GlobalShadows", false)
+        setRemembered(Lighting, "Ambient", Color3.fromRGB(165, 165, 165))
+        setRemembered(Lighting, "OutdoorAmbient", Color3.fromRGB(210, 210, 210))
+    elseif State.NoShadows then
+        setRemembered(Lighting, "GlobalShadows", false)
+    else
+        restoreProperty(Lighting, "Brightness")
+        restoreProperty(Lighting, "ClockTime")
+        restoreProperty(Lighting, "Ambient")
+        restoreProperty(Lighting, "OutdoorAmbient")
+        restoreProperty(Lighting, "GlobalShadows")
+    end
+
+    if State.NoFog then
+        setRemembered(Lighting, "FogStart", 0)
+        setRemembered(Lighting, "FogEnd", 1000000)
+        -- Atmosphere is adjusted, never destroyed.
+        for _, effect in ipairs(Lighting:GetChildren()) do
+            if effect:IsA("Atmosphere") then
+                setRemembered(effect, "Density", 0)
+                setRemembered(effect, "Haze", 0)
+                setRemembered(effect, "Glare", 0)
+            end
+        end
+    else
+        restoreProperty(Lighting, "FogStart")
+        restoreProperty(Lighting, "FogEnd")
+        for _, effect in ipairs(Lighting:GetChildren()) do
+            if effect:IsA("Atmosphere") then
+                restoreProperty(effect, "Density")
+                restoreProperty(effect, "Haze")
+                restoreProperty(effect, "Glare")
+            end
+        end
+    end
+end
+
+local function applyObject(object)
+    if not object or not object.Parent then return end
+
+    if object:IsA("BasePart") then
+        if State.PotatoMode then
+            setRemembered(object, "Material", Enum.Material.SmoothPlastic)
+            setRemembered(object, "Reflectance", 0)
+            setRemembered(object, "CastShadow", false)
+        elseif State.NoShadows then
+            setRemembered(object, "CastShadow", false)
+        else
+            restoreProperty(object, "Material")
+            restoreProperty(object, "Reflectance")
+            restoreProperty(object, "CastShadow")
+        end
+
+    elseif object:IsA("Decal") or object:IsA("Texture") then
+        if State.PotatoMode then
+            setRemembered(object, "Transparency", 1)
+        else
+            restoreProperty(object, "Transparency")
+        end
+
+    elseif object:IsA("ParticleEmitter") or object:IsA("Trail")
+        or object:IsA("Beam") or object:IsA("Fire")
+        or object:IsA("Smoke") or object:IsA("Sparkles") then
+        if State.NoParticles then
+            setRemembered(object, "Enabled", false)
+        else
+            restoreProperty(object, "Enabled")
+        end
+
+    elseif object:IsA("PointLight") or object:IsA("SpotLight")
+        or object:IsA("SurfaceLight") then
+        if State.PotatoMode then
+            setRemembered(object, "Enabled", false)
+        else
+            restoreProperty(object, "Enabled")
+        end
+
+    elseif object:IsA("Sound") then
+        if State.MuteWorldSounds and not object:IsDescendantOf(LocalPlayer) then
+            setRemembered(object, "Volume", 0)
+        else
+            restoreProperty(object, "Volume")
+        end
+    end
+end
+
+local function hideDeadNPC(model)
+    if not State.HideDeadNPCs or not model or isPlayerCharacter(model) then return end
+    local humanoid = model:FindFirstChildOfClass("Humanoid")
+    if not humanoid or humanoid.Health > 0 then return end
+
+    -- Local-only visual hiding; never destroys the NPC or its parts.
+    for _, item in ipairs(model:GetDescendants()) do
+        if item:IsA("BasePart") then
+            setRemembered(item, "LocalTransparencyModifier", 1)
+        elseif item:IsA("Decal") or item:IsA("Texture") then
+            setRemembered(item, "Transparency", 1)
+        end
+    end
+end
+
+local function restoreDeadNPCVisuals()
+    for instance, values in pairs(Original) do
+        if values.LocalTransparencyModifier ~= nil then
+            restoreProperty(instance, "LocalTransparencyModifier")
+        end
+    end
+end
+
+local function scanWorkspaceInChunks()
+    local descendants = Workspace:GetDescendants()
+    local index = 1
+    while index <= #descendants and not State.Destroyed do
+        local stopAt = math.min(index + 149, #descendants)
+        for i = index, stopAt do
+            local object = descendants[i]
+            if object and object.Parent then
+                applyObject(object)
+                if object:IsA("Humanoid") and State.HideDeadNPCs then
+                    hideDeadNPC(object.Parent)
+                end
+            end
+        end
+        index = stopAt + 1
+        task.wait()
+    end
+end
+
+local Window = Library:CreateWindow({
+    Title = "XevoraUI Anti-Lag v4.0",
+    SubTitle = "[🧟] Wabah • Mobile Performance",
+    ToggleKey = Enum.KeyCode.RightControl
+})
+
+Window:ShowHUD(true)
+Window:SetQuickBar(true)
+Window:SetReduceMotion(true)
+
+local tabVisual = Window:AddTab({ Name = "Cahaya & Kabut", Icon = "sun" })
+local tabHorde = Window:AddTab({ Name = "Anti-Horde", Icon = "shield" })
+local tabBoost = Window:AddTab({ Name = "FPS Booster", Icon = "zap" })
+local tabMonitor = Window:AddTab({ Name = "Monitor", Icon = "activity" })
+
+-- TAB: LIGHTING
+tabVisual:AddSection("Pencahayaan")
+tabVisual:AddToggle({
+    Name = "Fullbright",
+    Desc = "Mencerahkan lingkungan. Nilai asli dipulihkan saat dimatikan.",
+    Flag = "v4_fullbright",
+    Default = false,
+    Callback = function(value)
+        State.Fullbright = value
+        applyLighting()
+    end
+})
+tabVisual:AddToggle({
+    Name = "Anti-Kabut",
+    Desc = "Mengurangi fog dan Atmosphere tanpa menghapus objek Lighting.",
+    Flag = "v4_nofog",
+    Default = false,
+    Callback = function(value)
+        State.NoFog = value
+        applyLighting()
+    end
+})
+
+-- TAB: HORDE
+tabHorde:AddSection("Optimasi Horde")
+tabHorde:AddToggle({
+    Name = "Sembunyikan NPC Mati",
+    Desc = "Menyembunyikan visual NPC mati secara lokal. Tidak menghapus model atau membebaskan RAM server.",
+    Flag = "v4_dead_npc",
+    Default = false,
+    Callback = function(value)
+        State.HideDeadNPCs = value
+        if value then
+            task.spawn(scanWorkspaceInChunks)
+        else
+            restoreDeadNPCVisuals()
+        end
+    end
+})
+tabHorde:AddToggle({
+    Name = "Bisukan Suara Dunia",
+    Desc = "Mengatur volume Sound dunia ke 0 dan mengembalikannya saat dimatikan.",
+    Flag = "v4_mute",
+    Default = false,
+    Callback = function(value)
+        State.MuteWorldSounds = value
+        task.spawn(scanWorkspaceInChunks)
+    end
+})
+
+-- TAB: FPS
+tabBoost:AddSection("Grafik Ringan untuk HP")
+tabBoost:AddToggle({
+    Name = "Matikan Bayangan",
+    Desc = "Mengurangi bayangan objek dan Lighting.",
+    Flag = "v4_shadows",
+    Default = false,
+    Callback = function(value)
+        State.NoShadows = value
+        applyLighting()
+        task.spawn(scanWorkspaceInChunks)
+    end
+})
+tabBoost:AddToggle({
+    Name = "Mode Kentang",
+    Desc = "Material sederhana, tanpa refleksi dan tekstur dekoratif. Bisa dipulihkan.",
+    Flag = "v4_potato",
+    Default = false,
+    Callback = function(value)
+        State.PotatoMode = value
+        task.spawn(scanWorkspaceInChunks)
+    end
+})
+tabBoost:AddToggle({
+    Name = "Matikan Partikel dan Efek",
+    Desc = "Menonaktifkan emitter, trail, beam, api, asap dan sparkles.",
+    Flag = "v4_particles",
+    Default = false,
+    Callback = function(value)
+        State.NoParticles = value
+        task.spawn(scanWorkspaceInChunks)
+    end
+})
+tabBoost:AddSlider({
+    Name = "Target FPS",
+    Min = 30,
+    Max = 120,
+    Default = 60,
+    Increment = 10,
+    Suffix = " FPS",
+    Flag = "v4_fps",
+    Callback = function(value)
+        State.TargetFPS = value
+        if type(setfpscap) == "function" then
+            pcall(setfpscap, value)
+        end
+    end
+})
+
+tabBoost:AddButton({
+    Name = "Aktifkan Profil HP Lemah",
+    Desc = "Mengaktifkan mode kentang, anti-kabut, bayangan mati, dan partikel mati.",
+    Callback = function()
+        Window:SetFlag("v4_potato", true)
+        Window:SetFlag("v4_nofog", true)
+        Window:SetFlag("v4_shadows", true)
+        Window:SetFlag("v4_particles", true)
+        Window:SetStatus("Profil HP Lemah aktif", 3)
+    end
+})
+tabBoost:AddButton({
+    Name = "Pulihkan Semua Visual",
+    Desc = "Mengembalikan properti visual yang masih tersimpan.",
+    Callback = function()
+        State.Fullbright = false
+        State.NoFog = false
+        State.NoShadows = false
+        State.PotatoMode = false
+        State.NoParticles = false
+        State.HideDeadNPCs = false
+        State.MuteWorldSounds = false
+        restoreAll()
+        Window:SetStatus("Properti yang tersimpan dipulihkan", 3)
+    end
+})
+
+-- TAB: MONITOR
+tabMonitor:AddSection("Performa")
+local statsPanel = tabMonitor:AddStats({
+    { Label = "FPS", Value = "-" },
+    { Label = "Ping", Value = "-" },
+    { Label = "RAM Roblox", Value = "-" }
+})
+local graph = tabMonitor:AddGraph({
+    Name = "FPS",
+    Unit = " fps",
+    Samples = 30,
+    Height = 90,
+    Max = 120
+})
+
+local frames = 0
+local elapsed = 0
+State.Connections.Render = RunService.RenderStepped:Connect(function()
+    frames += 1
+end)
+
+Window:Every(1, function()
+    local fps = frames
+    frames = 0
+
+    local pingText = "-"
+    pcall(function()
+        local value = Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+        pingText = tostring(math.floor(value + 0.5)) .. " ms"
+    end)
+
+    local memoryText = "-"
+    pcall(function()
+        memoryText = tostring(math.floor(Stats:GetTotalMemoryUsageMb())) .. " MB"
+    end)
+
+    statsPanel:Set(1, tostring(fps))
+    statsPanel:Set(2, pingText)
+    statsPanel:Set(3, memoryText)
+    graph:Push(fps)
+
+    elapsed += 1
+end)
+
+-- Apply settings to newly created objects only when relevant.
+State.Connections.DescendantAdded = Workspace.DescendantAdded:Connect(function(object)
+    if State.PotatoMode or State.NoShadows or State.NoParticles or State.MuteWorldSounds then
+        task.defer(function()
+            if object and object.Parent then applyObject(object) end
+        end)
+    end
+    if State.HideDeadNPCs and object:IsA("Humanoid") then
+        task.defer(function()
+            if object.Parent then hideDeadNPC(object.Parent) end
+        end)
+    end
+end)
+
+State.Connections.LightingAdded = Lighting.ChildAdded:Connect(function(object)
+    if State.NoFog and object:IsA("Atmosphere") then
+        task.defer(applyLighting)
+    end
+end)
+
+-- One bounded scan at startup; no permanent full-Workspace scan loop.
+task.spawn(scanWorkspaceInChunks)
+
+Window:QuickAdd("v4_fullbright")
+Window:QuickAdd("v4_nofog")
+Window:QuickAdd("v4_potato")
+Window:SetAutosave(true)
+
+Window:Notify({
+    Title = "XevoraUI Anti-Lag v4.0",
+    Content = "Wabah Edition siap. Optimasi lokal aktif sesuai pilihan.",
+    Type = "success",
+    Duration = 4
+})
+
+-- Cleanup helper for manual use from the executor:
+-- Call _G.XevoraV4_Stop() to disconnect listeners and restore cached properties.
+_G.XevoraV4_Stop = function()
+    if State.Destroyed then return end
+    State.Destroyed = true
+    for _, connection in pairs(State.Connections) do
+        pcall(function() connection:Disconnect() end)
+    end
+    restoreAll()
+    if Window and Window.Destroy then
+        pcall(function() Window:Destroy() end)
+    end
+end
